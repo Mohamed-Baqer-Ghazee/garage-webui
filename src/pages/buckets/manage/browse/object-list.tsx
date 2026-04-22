@@ -1,10 +1,13 @@
-import { Alert, Loading, Table } from "react-daisyui";
+import { Alert, Input, Loading, Table } from "react-daisyui";
 import { useBrowseObjects } from "./hooks";
-import { dayjs, readableBytes } from "@/lib/utils";
+import { cn, dayjs, readableBytes } from "@/lib/utils";
 import mime from "mime/lite";
 import { Object } from "./types";
 import { API_URL } from "@/lib/api";
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   CircleXIcon,
   FileArchive,
   FileIcon,
@@ -14,11 +17,18 @@ import {
 import { useBucketContext } from "../context";
 import ObjectActions from "./object-actions";
 import GotoTopButton from "@/components/ui/goto-top-btn";
+import { useMemo, useState } from "react";
 
 type Props = {
   prefix?: string;
   onPrefixChange?: (prefix: string) => void;
 };
+
+type SortKey = "name" | "size" | "lastModified";
+type SortDir = "asc" | "desc";
+
+const folderName = (prefix: string) =>
+  prefix.substring(0, prefix.lastIndexOf("/")).split("/").pop() || prefix;
 
 const ObjectList = ({ prefix, onPrefixChange }: Props) => {
   const { bucketName } = useBucketContext();
@@ -27,17 +37,93 @@ const ObjectList = ({ prefix, onPrefixChange }: Props) => {
     limit: 1000,
   });
 
+  const [search, setSearch] = useState("");
+  const [sortKey, setSortKey] = useState<SortKey>("name");
+  const [sortDir, setSortDir] = useState<SortDir>("asc");
+
+  const toggleSort = (key: SortKey) => {
+    if (sortKey === key) {
+      setSortDir(sortDir === "asc" ? "desc" : "asc");
+    } else {
+      setSortKey(key);
+      setSortDir("asc");
+    }
+  };
+
+  const { prefixes, objects } = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const dir = sortDir === "asc" ? 1 : -1;
+
+    const filteredPrefixes = (data?.prefixes ?? []).filter((p) =>
+      q ? folderName(p).toLowerCase().includes(q) : true
+    );
+    filteredPrefixes.sort(
+      (a, b) => folderName(a).localeCompare(folderName(b)) * dir
+    );
+
+    const filteredObjects = (data?.objects ?? []).filter((o) =>
+      q ? o.objectKey.toLowerCase().includes(q) : true
+    );
+    filteredObjects.sort((a, b) => {
+      switch (sortKey) {
+        case "size":
+          return (a.size - b.size) * dir;
+        case "lastModified":
+          return (
+            (new Date(a.lastModified).getTime() -
+              new Date(b.lastModified).getTime()) *
+            dir
+          );
+        case "name":
+        default:
+          return a.objectKey.localeCompare(b.objectKey) * dir;
+      }
+    });
+
+    return { prefixes: filteredPrefixes, objects: filteredObjects };
+  }, [data, search, sortKey, sortDir]);
+
   const onObjectClick = (object: Object) => {
     window.open(API_URL + object.url + "?view=1", "_blank");
   };
 
+  const hasData = (data?.prefixes?.length ?? 0) + (data?.objects?.length ?? 0) > 0;
+  const hasFiltered = prefixes.length + objects.length > 0;
+
   return (
     <div className="overflow-x-auto min-h-[400px]">
+      {hasData && (
+        <div className="px-2 pb-2">
+          <Input
+            size="sm"
+            placeholder="Search in this folder..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="w-full sm:max-w-xs"
+          />
+        </div>
+      )}
+
       <Table>
         <Table.Head>
-          <span>Name</span>
-          <span>Size</span>
-          <span>Last Modified</span>
+          <SortHeader
+            label="Name"
+            active={sortKey === "name"}
+            dir={sortDir}
+            onClick={() => toggleSort("name")}
+          />
+          <SortHeader
+            label="Size"
+            active={sortKey === "size"}
+            dir={sortDir}
+            onClick={() => toggleSort("size")}
+          />
+          <SortHeader
+            label="Last Modified"
+            active={sortKey === "lastModified"}
+            dir={sortDir}
+            onClick={() => toggleSort("lastModified")}
+          />
         </Table.Head>
 
         <Table.Body>
@@ -57,15 +143,21 @@ const ObjectList = ({ prefix, onPrefixChange }: Props) => {
                 </Alert>
               </td>
             </tr>
-          ) : !data?.prefixes?.length && !data?.objects?.length ? (
+          ) : !hasData ? (
             <tr>
               <td className="text-center py-16" colSpan={3}>
                 No objects
               </td>
             </tr>
+          ) : !hasFiltered ? (
+            <tr>
+              <td className="text-center py-16" colSpan={3}>
+                No matches for "{search}"
+              </td>
+            </tr>
           ) : null}
 
-          {data?.prefixes.map((prefix) => (
+          {prefixes.map((prefix) => (
             <tr
               key={prefix}
               className="hover:bg-neutral/60 hover:text-neutral-content group"
@@ -77,10 +169,7 @@ const ObjectList = ({ prefix, onPrefixChange }: Props) => {
               >
                 <span className="flex items-center gap-2 font-normal">
                   <Folder size={20} className="text-primary" />
-                  {prefix
-                    .substring(0, prefix.lastIndexOf("/"))
-                    .split("/")
-                    .pop()}
+                  {folderName(prefix)}
                 </span>
               </td>
               <td colSpan={2} />
@@ -88,7 +177,7 @@ const ObjectList = ({ prefix, onPrefixChange }: Props) => {
             </tr>
           ))}
 
-          {data?.objects.map((object, idx) => {
+          {objects.map((object, idx) => {
             const extIdx = object.objectKey.lastIndexOf(".");
             const filename =
               extIdx >= 0
@@ -119,11 +208,9 @@ const ObjectList = ({ prefix, onPrefixChange }: Props) => {
                   {dayjs(object.lastModified).fromNow()}
                 </td>
                 <ObjectActions
-                  prefix={data.prefix}
+                  prefix={data?.prefix}
                   object={object}
-                  end={
-                    idx >= data.objects.length - 2 && data.objects.length > 5
-                  }
+                  end={idx >= objects.length - 2 && objects.length > 5}
                 />
               </tr>
             );
@@ -133,6 +220,30 @@ const ObjectList = ({ prefix, onPrefixChange }: Props) => {
 
       <GotoTopButton />
     </div>
+  );
+};
+
+type SortHeaderProps = {
+  label: string;
+  active: boolean;
+  dir: SortDir;
+  onClick: () => void;
+};
+
+const SortHeader = ({ label, active, dir, onClick }: SortHeaderProps) => {
+  const Icon = !active ? ArrowUpDown : dir === "asc" ? ArrowUp : ArrowDown;
+  return (
+    <span
+      role="button"
+      onClick={onClick}
+      className={cn(
+        "cursor-pointer select-none inline-flex items-center gap-1",
+        active && "text-primary"
+      )}
+    >
+      {label}
+      <Icon size={14} className="opacity-70" />
+    </span>
   );
 };
 
